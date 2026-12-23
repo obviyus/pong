@@ -48,4 +48,4 @@ The proof covers that function only. The networking, TLS and drawing around it a
 
 Blood is pre-alpha and its TLS code hasn't been audited. `pong` only sends empty `HEAD` requests to AWS and throws the replies away, but keep that in mind before you reuse any of this.
 
-It trusts five Amazon root certificates built into the binary (loading the whole macOS store takes half a second). If one of those checks fails, it loads your system's store and tries again.
+It trusts one Amazon root certificate built into the binary, the one that signs every region today (loading the whole macOS store takes half a second). If that check fails, it loads your system's store and tries again.

@@ -44,4 +44,4 @@ test "every region is listed once" {
     for r in list { assert r.name.len() <= NAME_WIDTH }
 }
 
-test "the pinned roots parse" { assert amazon_roots()?.len() == 5 }
+test "the built-in root parses" { assert amazon_root()?.len() == 1 }

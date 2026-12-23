@@ -8,7 +8,7 @@ const FRAME_INTERVAL: u64 = 33 * NS_PER_MS
 const INPUT_SLICE: u64 = 20 * NS_PER_MS
 const TIMEOUT_MS: u64 = 2_000
 /// Lookups that may run at once. Each needs a thread, and a thread keeps about 200 KB for good.
-const MAX_LOOKUPS: u64 = 8
+const MAX_LOOKUPS: u64 = 4
 
 /// One region's connection details beside its pure `Probe`.
 struct Target {
@@ -298,7 +298,7 @@ fn paint(mut host: terminal.Host, mut grid: terminal.Grid, mut encoder: terminal
 fn start(warmup: u64) -> u8
     needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
     fails { Problem } {
-    let roots = amazon_roots() catch { e => fail Problem { message: std.text.show(e) } }
+    let roots = amazon_root() catch { e => fail Problem { message: std.text.show(e) } }
     let core = http.ClientReactorCore.open(http.ClientReactorConfig.default()) catch { e => fail Problem { message: std.text.show(e) } }
     defer http.ClientReactorCore.shutdown(move core)
     let waker = core.waker(std.sys.WAKE_TOKEN) catch { e => fail Problem { message: std.text.show(e) } }
