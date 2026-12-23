@@ -41,6 +41,7 @@ test "every region is listed once" {
     let seen: Set<str> = Set.new()
     for r in list { let _ = seen.insert(r.host.clone()) }
     assert list.len() == 33 && seen.len() == 33
+    for r in list { assert r.name.len() <= NAME_WIDTH }
 }
 
-test "the pinned roots parse" { assert amazon_roots()?.len() == 5 }
+test "the built-in root parses" { assert amazon_root()?.len() == 1 }
