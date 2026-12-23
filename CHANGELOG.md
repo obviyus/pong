@@ -1,3 +1,10 @@
+## [1.7.1](https://github.com/obviyus/pong/compare/v1.7.0...v1.7.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* recover after going offline and run on older Linux ([#14](https://github.com/obviyus/pong/issues/14)) ([7ac5c5c](https://github.com/obviyus/pong/commit/7ac5c5ca28c517268efdb690416d2e32dfb677fd))
+
 # [1.7.0](https://github.com/obviyus/pong/compare/v1.6.3...v1.7.0) (2026-12-23)
 
 
