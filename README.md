@@ -18,6 +18,7 @@ Statistics use the latest 128 successful probes per region. `Last` shows `--` wh
 Needs [Blood](https://github.com/anomalyco/blood) 0.0.19.
 
 ```bash
+blood pkg fetch
 blood build pong.main -o target/pong
 ./target/pong               # start pinging
 ./target/pong --warmup 5    # let pings settle for 5s first

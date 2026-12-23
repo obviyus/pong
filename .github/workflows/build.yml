@@ -34,6 +34,9 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --root "$HOME/.blood" --version "$version"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
+      - name: Fetch packages
+        run: blood pkg fetch
+
       - name: Check
         run: blood check --all-errors
 
