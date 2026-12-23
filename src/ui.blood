@@ -1,7 +1,7 @@
 namespace pong
 
 priv const LABELS: [str; 8] = ["AWS Region", "Last", "Min", "Avg", "Max", "Stddev", "P95", "P99"]
-priv const NAME_WIDTH: u64 = 28
+const NAME_WIDTH: u64 = 29
 priv const CELL_WIDTH: u64 = 11
 priv const GAP: u64 = 2
 

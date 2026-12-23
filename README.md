@@ -40,7 +40,7 @@ Written in Blood, which can model check code. Each region's lookup, ping and ret
 - a region never has two pings in flight
 - it gives up after 3 failed tries
 - a handshake is never recorded when a retry could avoid it
-- it never gets stuck, as long as timers fire and requests finish or time out
+- it never gets stuck, as long as timers fire, and lookups and requests finish or time out
 
 The proof covers that function only. The networking, TLS and drawing around it are tested the normal way.
 

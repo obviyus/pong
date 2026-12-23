@@ -13,7 +13,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
+          # The binary needs at least the glibc of the machine that builds it, so stay on an older Ubuntu.
+          - os: ubuntu-24.04
             artifact_name: pong-linux-x86_64
           - os: ubuntu-24.04-arm
             artifact_name: pong-linux-aarch64
@@ -47,7 +48,14 @@ jobs:
         run: blood build pong.main -o target/pong
 
       - name: Smoke test
-        run: ./target/pong --help
+        run: python3 tests/smoke.py target/pong
+
+      - name: Smoke test on Debian 12
+        if: runner.os == 'Linux'
+        run: |
+          for start in "" --offline-start; do
+            docker run --rm -v "$PWD:/pong:ro" python:3.13-slim-bookworm python3 /pong/tests/smoke.py /pong/target/pong $start
+          done
 
       - name: Prepare artifact
         run: |

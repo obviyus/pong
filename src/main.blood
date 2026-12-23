@@ -7,6 +7,8 @@ const FRAME_INTERVAL: u64 = 33 * NS_PER_MS
 /// How long a network wait may delay a key press. Network events end the wait at once.
 const INPUT_SLICE: u64 = 20 * NS_PER_MS
 const TIMEOUT_MS: u64 = 2_000
+/// Lookups that may run at once. Each needs a thread, and a thread keeps about 200 KB for good.
+const MAX_LOOKUPS: u64 = 8
 
 /// One region's connection details beside its pure `Probe`.
 struct Target {
@@ -180,6 +182,9 @@ fn run(move host: terminal.Host, mut core: http.ClientReactorCore, waker: std.sy
     }
     let inbox: std.sync.Channel<Mail> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move inbox)
+    // The channel closes for good when its last sender goes, so hold one between lookups.
+    let sender = inbox.sink()
+    defer std.sync.Sink.release(move sender)
 
     let keys = terminal.input_stream()
     let rx = std.bytes.Bytes.new()
@@ -203,12 +208,19 @@ fn run(move host: terminal.Host, mut core: http.ClientReactorCore, waker: std.sy
                     }
                 }
                 let wait = INPUT_SLICE
+                let lookups: u64 = 0
+                for t in app.targets { if t.probe.phase is .Lookup { lookups += 1 } }
                 for i in 0..app.targets.len() {
                     if !(app.targets[i].probe.phase is .Idle) { continue }
                     if app.targets[i].due > now { wait = std.num.min<u64>(wait, app.targets[i].due - now); continue }
+                    // A finished lookup wakes the loop, which then starts the next one.
+                    if !app.targets[i].probe.known {
+                        if lookups == MAX_LOOKUPS { continue }
+                        lookups += 1
+                    }
                     match advance(mut app, i, .Start, .None, now, warm) {
                         .Some(.Lookup) => {
-                            tasks.push(fork { post(inbox.sink(), waker.share(), .Addresses { index: i, addrs: lookup(list[i].host) }) })
+                            tasks.push(fork { post(sender.share(), waker.share(), .Addresses { index: i, addrs: lookup(list[i].host) }) })
                         },
                         .Some(.Send) => send(mut core, mut app.targets[i], app.roots)?,
                         _ => {},
@@ -218,7 +230,7 @@ fn run(move host: terminal.Host, mut core: http.ClientReactorCore, waker: std.sy
                 let _ = core.poll_once(.Some(wait)) catch { e => fail Problem { message: std.text.show(e) } }
                 if collect(mut core, mut app, warm) && !app.widened {
                     app.widened = true
-                    tasks.push(fork { post(inbox.sink(), waker.share(), .Roots { store: system_roots() }) })
+                    tasks.push(fork { post(sender.share(), waker.share(), .Roots { store: system_roots() }) })
                 }
 
                 terminal.compact_input(mut keys, mut rx)
