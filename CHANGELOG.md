@@ -1,3 +1,10 @@
+# [1.7.0](https://github.com/obviyus/pong/compare/v1.6.3...v1.7.0) (2026-12-23)
+
+
+### Features
+
+* rewrite pong in Blood ([#13](https://github.com/obviyus/pong/issues/13)) ([f8ff86d](https://github.com/obviyus/pong/commit/f8ff86d1e5a56ae8678b49b8a68d15b06493061b))
+
 ## [1.6.3](https://github.com/obviyus/pong/compare/v1.6.2...v1.6.3) (2026-09-18)
 
 
