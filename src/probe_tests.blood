@@ -1,0 +1,100 @@
+namespace pong
+
+/// Faults planted around `Probe.step`, to show the checks below can fail.
+@derive(Eq, Copy)
+priv enum Bug { None, DropsForever, RetriesForever, KeepsHandshake, SendsTwice, SkipsLookup }
+
+@derive(Eq, Ord, Hash, Copy)
+priv struct World {
+    probe: Probe
+    /// The last step recorded a reading or an unreachable region.
+    reported: bool
+    /// The last step recorded a handshake time although no reading had been dropped before it.
+    skewed: bool
+    /// Requests the network has not answered.
+    open: u8
+}
+
+@derive(Eq, Ord, Hash, Copy)
+priv enum Law { Timer, Network }
+@derive(Eq, Ord, Hash, Copy)
+priv enum Goal { Reported }
+
+@derive(Copy)
+priv struct Machine { bug: Bug }
+
+impl verify.Model<World, Input> for Machine {
+    fn init(_m: Self, mut out: Vec<World>) {
+        out.push(World { probe: Probe {}, reported: false, skewed: false, open: 0 })
+    }
+    /// Every input in every state: `step` itself must refuse the impossible ones.
+    fn actions(_m: Self, _s: World, mut out: Vec<Input>) {
+        out.push(.Start); out.push(.Found); out.push(.NotFound); out.push(.Miss)
+        out.push(.Reply { cold: true }); out.push(.Reply { cold: false })
+    }
+    fn step(m: Self, s: World, a: Input) -> Option<World> {
+        if m.bug is .SendsTwice && a is .Start && s.probe.phase is .Flight && s.open < 2 {
+            return .Some(World { open: s.open + 1, ..s })
+        }
+        let .Some((probe, effect)) = s.probe.step(a) else { return .None }
+        let n = probe
+        let reported = effect is .Report || effect is .Unreachable
+        let cold = a is .Reply { cold: true }
+        let skewed = effect is .Report && cold && !s.probe.dropped
+        let open = if effect is .Send { s.open + 1 } else { s.open }
+        if a is .Miss || a is .Reply { .. } { open = s.open - 1 }
+        match m.bug {
+            .DropsForever => { if cold { n.dropped = false; n.phase = .Idle; reported = false } },
+            .RetriesForever => { if effect is .Retry { n.failures = 0 } },
+            .KeepsHandshake => { if cold && effect is .Again { reported = true; skewed = true } },
+            .SkipsLookup => { if effect is .Lookup { n.phase = .Flight; open = s.open + 1 } },
+            .None | .SendsTwice => {},
+        }
+        .Some(World { probe: n, reported, skewed, open })
+    }
+    fn check(_m: Self, s: World, mut broken: Vec<verify.FailureId>) {
+        let want: u8 = if s.probe.phase is .Flight { 1 } else { 0 }
+        if s.open != want { broken.push(verify.FailureId.invariant("ping", verify.FailureKind.Custom("one-in-flight"))) }
+        if s.probe.failures >= ATTEMPTS { broken.push(verify.FailureId.invariant("ping", verify.FailureKind.Custom("too-many-tries"))) }
+        if s.skewed { broken.push(verify.FailureId.invariant("ping", verify.FailureKind.Custom("handshake-recorded"))) }
+        if s.probe.phase is .Flight && !s.probe.known { broken.push(verify.FailureId.invariant("ping", verify.FailureKind.Custom("no-address"))) }
+    }
+}
+
+impl verify.Temporal<World, Input, Goal, Law> for Machine {
+    fn holds(_m: Self, p: Goal, s: World) -> bool { match p { .Reported => s.reported } }
+    fn law(_m: Self, a: Input) -> Option<Law> { if a is .Start { .Some(.Timer) } else { .Some(.Network) } }
+    fn law_bit(_m: Self, law: Law) -> u8 { match law { .Timer => 0, .Network => 1 } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Goal>>, mut fair: Vec<verify.Fairness<Law>>) {
+        props.push(.AlwaysEventually { pred: .Reported })
+        fair.push(.Weak { law: .Timer }); fair.push(.Weak { law: .Network })
+    }
+}
+
+priv fn safety(bug: Bug) -> verify.Proof<Input> {
+    verify.spec<Machine, World, Input>(Machine { bug }).try_explore(.{ name: "probe", deadlock: true }).verdict
+}
+
+priv fn progress(bug: Bug) -> verify.Proof<Input> {
+    let sp = verify.spec<Machine, World, Input>(Machine { bug })
+    let found = sp.try_explore(.{ name: "probe", deadlock: true })
+    sp.try_liveness(found.space, .{ name: "probe" })
+}
+
+test "proves one ping at a time, bounded tries, honest readings and no deadlock" {
+    if safety(.None) is .Proved { stats: .Graph { states, edges, .. } } { assert states == 20; assert edges == 35 } else { assert false }
+}
+
+test "proves every region keeps reporting" {
+    assert progress(.None) is .Proved { .. }
+}
+
+test "the proofs catch planted bugs" {
+    verify.assert_all_break([
+        verify.breaks("sends_twice", safety(.SendsTwice), op: .Some("ping"), kind: .Some(verify.FailureKind.Custom("one-in-flight"))),
+        verify.breaks("keeps_handshake", safety(.KeepsHandshake), op: .Some("ping"), kind: .Some(verify.FailureKind.Custom("handshake-recorded"))),
+        verify.breaks("skips_lookup", safety(.SkipsLookup), op: .Some("ping"), kind: .Some(verify.FailureKind.Custom("no-address"))),
+        verify.breaks("drops_forever", progress(.DropsForever), op: .None, kind: .None),
+        verify.breaks("retries_forever", progress(.RetriesForever), op: .None, kind: .None),
+    ])
+}

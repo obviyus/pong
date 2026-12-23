@@ -1,0 +1,70 @@
+namespace pong
+
+/// Tries before a region is reported unreachable.
+pub const ATTEMPTS: u8 = 3
+
+@derive(Eq, Ord, Hash, Copy, Show)
+pub enum Phase { Idle, Lookup, Flight }
+
+/// Where one region is in its lookup and ping cycle. Holds no clock and does no I/O, so the
+/// model checker in `probe_tests.blood` explores the same `step` the program runs.
+@derive(Eq, Ord, Hash, Copy, Show)
+pub struct Probe {
+    pub phase: Phase = .Idle
+    /// Whether addresses are known.
+    pub known: bool = false
+    /// Whether a reading was already dropped for including a connection handshake.
+    pub dropped: bool = false
+    pub failures: u8 = 0
+}
+
+@derive(Eq, Ord, Hash, Copy, Show)
+pub enum Input {
+    /// The wait before the next lookup or ping is over.
+    Start,
+    Found,
+    NotFound,
+    /// `cold`: the ping opened a new connection, so its time includes the handshake.
+    Reply { cold: bool },
+    Miss,
+}
+
+@derive(Eq, Ord, Hash, Copy, Show)
+pub enum Effect {
+    Lookup,
+    Send,
+    /// Start again at once.
+    Again,
+    /// Start again after the retry delay.
+    Retry,
+    /// Record the reading, then start again after the ping interval.
+    Report,
+    /// Record a failed reading, then start again after the ping interval.
+    Unreachable,
+}
+
+/// The next state and what to do about it, or `.None` when `input` cannot happen in this phase.
+pub fn Probe.step(p: Probe, input: Input) -> Option<(Probe, Effect)> {
+    match (p.phase, input) {
+        (.Idle, .Start) => if p.known {
+            .Some((Probe { phase: .Flight, ..p }, Effect.Send))
+        } else {
+            .Some((Probe { phase: .Lookup, ..p }, Effect.Lookup))
+        },
+        (.Lookup, .Found) => .Some((Probe { phase: .Idle, known: true, ..p }, Effect.Again)),
+        (.Lookup, .NotFound) => .Some(missed(p)),
+        (.Flight, .Reply { cold }) => if cold && !p.dropped {
+            .Some((Probe { phase: .Idle, dropped: true, ..p }, Effect.Again))
+        } else {
+            .Some((Probe { known: true }, Effect.Report))
+        },
+        (.Flight, .Miss) => .Some(missed(p)),
+        _ => .None,
+    }
+}
+
+/// Counts a failure. The last one forgets the addresses, so the next cycle looks them up again.
+priv fn missed(p: Probe) -> (Probe, Effect) requires p.failures < ATTEMPTS {
+    if p.failures + 1 == ATTEMPTS { return (Probe {}, Effect.Unreachable) }
+    (Probe { phase: .Idle, failures: p.failures + 1, ..p }, Effect.Retry)
+}
