@@ -1,0 +1,124 @@
+namespace pong
+
+priv const LABELS: [str; 8] = ["AWS Region", "Last", "Min", "Avg", "Max", "Stddev", "P95", "P99"]
+priv const NAME_WIDTH: u64 = 28
+priv const CELL_WIDTH: u64 = 11
+priv const GAP: u64 = 2
+
+priv const BORDER: u32 = 0x5078A0
+priv const HEADER: u32 = 0x78C8FF
+priv const TEXT: u32 = 0xDCDCDC
+priv const GREEN: u32 = 0x78C88C
+priv const RED: u32 = 0xE67878
+priv const YELLOW: u32 = 0xE6C878
+
+priv fn ink(rgb: u32) -> terminal.Style {
+    terminal.Style { fg: terminal.hex_color(rgb), bg: terminal.Color.Default, attr: terminal.ATTR_NONE }
+}
+
+priv fn header_ink() -> terminal.Style {
+    terminal.Style { fg: terminal.hex_color(HEADER), bg: terminal.Color.Default, attr: terminal.ATTR_BOLD }
+}
+
+/// One table row: a region's name with the figures it sorts and draws by.
+pub struct Row {
+    pub name: str
+    pub last: Option<f64>
+    pub summary: Option<Summary>
+}
+
+pub fn latency(value: Option<f64>) -> str {
+    let .Some(ms) = value else { return "       --" }
+    let digits = ""
+    std.text.push_f64(mut digits, ms, 2)
+    let out = ""
+    for _ in digits.len()..9 { out.push(" ") }
+    out.push(digits)
+    out.push("ms")
+    out
+}
+
+pub fn sample_count(n: u64) -> str {
+    let (scale, suffix) = if n >= 1_000_000 { (1_000_000u64, "M") } else if n >= 1_000 { (1_000u64, "K") } else { return "$n" }
+    let out = ""
+    std.text.push_f64(mut out, n.to_f64() / scale.to_f64(), 1)
+    out.push(suffix)
+    out
+}
+
+/// Columns that fit, dropped right to left on a narrow terminal, never fewer than two.
+pub fn visible_columns(width: u64) -> u64 {
+    let used = NAME_WIDTH + GAP + 2
+    let shown: u64 = 1
+    while shown < 8 && used + CELL_WIDTH + GAP <= width {
+        used += CELL_WIDTH + GAP
+        shown += 1
+    }
+    std.num.max<u64>(shown, 2)
+}
+
+/// Regions with a current reading come first, by average; the rest follow by name.
+pub fn row_order(a: Row, b: Row) -> Ordering {
+    let left: Option<f64> = if a.last is .Some(_) && a.summary is .Some(s) { .Some(s.avg) } else { .None }
+    let right: Option<f64> = if b.last is .Some(_) && b.summary is .Some(s) { .Some(s.avg) } else { .None }
+    match (left, right) {
+        (.Some(x), .Some(y)) => if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { a.name.cmp(b.name) },
+        (.Some(_), .None) => Ordering.Less,
+        (.None, .Some(_)) => Ordering.Greater,
+        (.None, .None) => a.name.cmp(b.name),
+    }
+}
+
+/// Draws `rows` in the order of the indexes in `order`.
+pub fn draw(mut g: terminal.Grid, rows: [Row], order: [u64], total: u64) {
+    terminal.clear(mut g)
+    if g.rows < 3 || g.cols < 4 { return }
+    let table_rows = g.rows - 1
+    terminal.draw_box(mut g, terminal.rect(0, 0, g.cols, table_rows), terminal.Border.Single, ink(BORDER))
+    let shown = visible_columns(g.cols - 2)
+    let right = g.cols - 1
+    for c in 0..shown {
+        let x = column_x(c)
+        if x < right { let _ = terminal.put_str_clipped(mut g, x, 1, right - x, LABELS[c], header_ink()) }
+    }
+    for i in 0..order.len() {
+        let y = i + 2
+        if y + 1 >= table_rows { break }
+        let at = order[i]
+        let name_room = std.num.min<u64>(NAME_WIDTH, right - 1)
+        let _ = terminal.put_str_clipped(mut g, 1, y, name_room, rows[at].name, ink(TEXT))
+        for c in 1..shown {
+            let x = column_x(c)
+            if x >= right { break }
+            let color: u32 = if c == 1 { last_color(rows[at]) } else { YELLOW }
+            let _ = terminal.put_str_clipped(mut g, x, y, right - x, latency(figure(rows[at], c)), ink(color))
+        }
+    }
+    let _ = terminal.put_str_clipped(mut g, 0, g.rows - 1, g.cols, "Press q or Ctrl+C to quit.", ink(TEXT))
+    let status = "${sample_count(total)} samples"
+    if status.len() + 28 < g.cols {
+        let x = g.cols - status.len()
+        let _ = terminal.put_str(mut g, x, g.rows - 1, status, ink(TEXT))
+    }
+}
+
+priv fn column_x(c: u64) -> u64 { if c == 0 { 1 } else { 1 + NAME_WIDTH + GAP + (c - 1) * (CELL_WIDTH + GAP) } }
+
+priv fn figure(row: Row, c: u64) -> Option<f64> {
+    if c == 1 { return row.last }
+    let .Some(s) = row.summary else { return .None }
+    match c {
+        2 => .Some(s.min),
+        3 => .Some(s.avg),
+        4 => .Some(s.max),
+        5 => s.stddev,
+        6 => .Some(s.p95),
+        _ => .Some(s.p99),
+    }
+}
+
+priv fn last_color(row: Row) -> u32 {
+    let .Some(last) = row.last else { return YELLOW }
+    let .Some(s) = row.summary else { return YELLOW }
+    if last > s.avg { RED } else { GREEN }
+}

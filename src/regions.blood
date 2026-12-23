@@ -1,0 +1,41 @@
+namespace pong
+
+pub struct Region { pub name: str, pub host: str }
+
+pub fn regions() -> Vec<Region> {
+    [
+        Region { name: "us-east-1 (Virginia)", host: "dynamodb.us-east-1.amazonaws.com" },
+        Region { name: "us-east-2 (Ohio)", host: "dynamodb.us-east-2.amazonaws.com" },
+        Region { name: "us-west-1 (California)", host: "dynamodb.us-west-1.amazonaws.com" },
+        Region { name: "us-west-2 (Oregon)", host: "dynamodb.us-west-2.amazonaws.com" },
+        Region { name: "ca-central-1 (Canada Central)", host: "dynamodb.ca-central-1.amazonaws.com" },
+        Region { name: "ca-west-1 (Canada West)", host: "dynamodb.ca-west-1.amazonaws.com" },
+        Region { name: "eu-west-1 (Ireland)", host: "dynamodb.eu-west-1.amazonaws.com" },
+        Region { name: "eu-west-2 (London)", host: "dynamodb.eu-west-2.amazonaws.com" },
+        Region { name: "eu-west-3 (Paris)", host: "dynamodb.eu-west-3.amazonaws.com" },
+        Region { name: "eu-central-1 (Frankfurt)", host: "dynamodb.eu-central-1.amazonaws.com" },
+        Region { name: "eu-central-2 (Zurich)", host: "dynamodb.eu-central-2.amazonaws.com" },
+        Region { name: "eu-south-1 (Milan)", host: "dynamodb.eu-south-1.amazonaws.com" },
+        Region { name: "eu-south-2 (Spain)", host: "dynamodb.eu-south-2.amazonaws.com" },
+        Region { name: "eu-north-1 (Stockholm)", host: "dynamodb.eu-north-1.amazonaws.com" },
+        Region { name: "il-central-1 (Israel)", host: "dynamodb.il-central-1.amazonaws.com" },
+        Region { name: "me-south-1 (Bahrain)", host: "dynamodb.me-south-1.amazonaws.com" },
+        Region { name: "me-central-1 (UAE)", host: "streams.dynamodb.me-central-1.amazonaws.com" },
+        Region { name: "af-south-1 (Cape Town)", host: "dynamodb.af-south-1.amazonaws.com" },
+        Region { name: "ap-east-1 (Hong Kong)", host: "dynamodb.ap-east-1.amazonaws.com" },
+        Region { name: "ap-southeast-3 (Jakarta)", host: "dynamodb.ap-southeast-3.amazonaws.com" },
+        Region { name: "ap-south-1 (Mumbai)", host: "dynamodb.ap-south-1.amazonaws.com" },
+        Region { name: "ap-south-2 (Hyderabad)", host: "dynamodb.ap-south-2.amazonaws.com" },
+        Region { name: "ap-northeast-3 (Osaka)", host: "dynamodb.ap-northeast-3.amazonaws.com" },
+        Region { name: "ap-northeast-2 (Seoul)", host: "dynamodb.ap-northeast-2.amazonaws.com" },
+        Region { name: "ap-southeast-1 (Singapore)", host: "dynamodb.ap-southeast-1.amazonaws.com" },
+        Region { name: "ap-southeast-2 (Sydney)", host: "dynamodb.ap-southeast-2.amazonaws.com" },
+        Region { name: "ap-southeast-4 (Melbourne)", host: "dynamodb.ap-southeast-4.amazonaws.com" },
+        Region { name: "ap-northeast-1 (Tokyo)", host: "dynamodb.ap-northeast-1.amazonaws.com" },
+        Region { name: "sa-east-1 (São Paulo)", host: "dynamodb.sa-east-1.amazonaws.com" },
+        Region { name: "cn-north-1 (Beijing)", host: "dynamodb.cn-north-1.amazonaws.com.cn" },
+        Region { name: "cn-northwest-1 (Ningxia)", host: "dynamodb.cn-northwest-1.amazonaws.com.cn" },
+        Region { name: "us-gov-east-1", host: "dynamodb.us-gov-east-1.amazonaws.com" },
+        Region { name: "us-gov-west-1", host: "dynamodb.us-gov-west-1.amazonaws.com" },
+    ]
+}

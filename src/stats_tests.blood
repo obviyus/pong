@@ -1,0 +1,81 @@
+namespace pong
+
+priv fn near(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+test "empty stats have no summary" {
+    assert Stats {}.summary is .None
+}
+
+test "a single sample has no deviation" {
+    let s = Stats {}
+    s.add(.Some(12.5))
+    let .Some(got) = s.summary else { assert false; return }
+    assert near(got.min, 12.5) && near(got.p99, 12.5)
+    assert got.stddev is .None
+}
+
+test "window follows repeated wraps" {
+    let s = Stats {}
+    for v in 1..=512u64 {
+        s.add(.Some(v.to_f64()))
+        let count = std.num.min<u64>(v, WINDOW)
+        let low = (v - count + 1).to_f64()
+        let .Some(got) = s.summary else { assert false; return }
+        assert near(got.min, low) && near(got.max, v.to_f64())
+        assert near(got.avg, (low + v.to_f64()) / 2.0)
+        assert near(got.p95, low + ((count * 95 + 99) / 100 - 1).to_f64())
+        assert near(got.p99, low + ((count * 99 + 99) / 100 - 1).to_f64())
+        if count > 1 {
+            let .Some(dev) = got.stddev else { assert false; return }
+            assert near(dev * dev, (count * (count + 1)).to_f64() / 12.0)
+        }
+    }
+    assert s.samples == 512
+}
+
+test "failure clears last and keeps history" {
+    let s = Stats {}
+    s.add(.Some(10.0))
+    s.add(.None)
+    let .Some(failed) = s.summary else { assert false; return }
+    assert s.last is .None && near(failed.avg, 10.0) && s.samples == 1
+    s.add(.Some(20.0))
+    let .Some(back) = s.summary else { assert false; return }
+    assert near(back.avg, 15.0) && s.samples == 2
+}
+
+/// The figures worked out the slow way: keep everything, sort the tail.
+priv fn slow_summary(all: [f64]) -> Summary {
+    let from = if all.len() > WINDOW { all.len() - WINDOW } else { 0 }
+    let tail: Vec<f64> = []
+    for x in all[from..all.len()] { tail.push(x) }
+    tail.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+    summarize(tail)
+}
+
+test "the sorted window always matches a full sort" {
+    verify.property(seed: 7, trials: 200) { mut t =>
+        let s = Stats {}
+        let all: Vec<f64> = []
+        let ok = true
+        for _ in 0..t.uint_span(1, 400) {
+            // Few distinct values, so ties are common.
+            let ms = t.uint_span(0, 60).to_f64() / 4.0
+            s.add(.Some(ms))
+            all.push(ms)
+        }
+        let want = slow_summary(all)
+        let .Some(got) = s.summary else { return false }
+        for i in 1..s.len { if s.sorted[i - 1] > s.sorted[i] { ok = false } }
+        ok && got.min == want.min && got.max == want.max && got.avg == want.avg && got.p95 == want.p95 && got.p99 == want.p99
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn add_many(mut s: Stats) { for i in 0..1_000u64 { s.add(.Some((i * 7919 % 1009).to_f64())) } }
+
+test "recording a reading never allocates" {
+    let s = Stats {}
+    add_many(mut s)
+    assert s.samples == 1_000
+}

@@ -1,0 +1,46 @@
+namespace pong
+
+priv fn row(name: str, last: Option<f64>, avg: Option<f64>) -> Row {
+    let summary: Option<Summary> = match avg {
+        .Some(a) => .Some(Summary { min: a, avg: a, max: a, stddev: .None, p95: a, p99: a }),
+        .None => .None,
+    }
+    Row { name: name.clone(), last, summary }
+}
+
+test "readings sort by average, failures follow, ties go by name" {
+    let rows: Vec<Row> = [row("unknown", .None, .None), row("slow", .Some(30.0), .Some(20.0)), row("failed", .None, .Some(1.0)), row("b", .Some(40.0), .Some(10.0)), row("a", .Some(9.0), .Some(10.0))]
+    rows.sort_by { x, y => row_order(x, y) }
+    assert rows[0].name == "a" && rows[1].name == "b" && rows[2].name == "slow"
+    assert rows[3].name == "failed" && rows[4].name == "unknown"
+}
+
+test "figures are right aligned" {
+    assert latency(.Some(4.236)) == "     4.24ms"
+    assert latency(.Some(1449.25)) == "  1449.25ms"
+    assert latency(.None) == "       --"
+    assert sample_count(999) == "999" && sample_count(4_900) == "4.9K"
+}
+
+test "columns drop on narrow terminals" {
+    assert visible_columns(138) == 8
+    assert visible_columns(78) == 4
+    assert visible_columns(10) == 2
+}
+
+test "arguments" {
+    let args: Vec<str> = ["--warmup", "5"]
+    assert parse_args(args)?.warmup == 5
+    let bad: Vec<str> = ["--warmup", "x"]
+    let message = try { let _ = parse_args(bad)?; "" } catch { Problem { message } => message }
+    assert message == "invalid --warmup value 'x'"
+}
+
+test "every region is listed once" {
+    let list = regions()
+    let seen: Set<str> = Set.new()
+    for r in list { let _ = seen.insert(r.host.clone()) }
+    assert list.len() == 33 && seen.len() == 33
+}
+
+test "the pinned roots parse" { assert amazon_roots()?.len() == 5 }

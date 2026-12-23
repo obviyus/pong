@@ -1,0 +1,85 @@
+namespace pong
+
+pub const WINDOW: u64 = 128
+
+@derive(Copy)
+pub struct Summary {
+    pub min: f64
+    pub avg: f64
+    pub max: f64
+    pub stddev: Option<f64>
+    pub p95: f64
+    pub p99: f64
+}
+
+/// The last `WINDOW` readings, in arrival order and in sorted order, with their figures.
+pub struct Stats {
+    priv ring: [f64; 128] = [0.0; 128]
+    priv sorted: [f64; 128] = [0.0; 128]
+    priv len: u64 = 0
+    priv head: u64 = 0
+    pub samples: u64 = 0
+    pub last: Option<f64> = .None
+    pub summary: Option<Summary> = .None
+}
+
+/// Records a reading, or a failure as `.None`. Allocates nothing.
+pub fn Stats.add(mut s: Stats, sample: Option<f64>) {
+    s.last = sample
+    let .Some(ms) = sample else { return }
+    if s.len == WINDOW {
+        replace(mut s.sorted, s.ring[s.head], ms)
+    } else {
+        s.sorted[s.len] = ms
+        settle(mut s.sorted, s.len)
+        s.len += 1
+    }
+    s.ring[s.head] = ms
+    s.head = (s.head + 1) % WINDOW
+    s.samples += 1
+    s.summary = .Some(summarize(s.sorted[0..s.len]))
+}
+
+/// Swaps `old` for `new` in a sorted slice, moving only the readings between them.
+priv fn replace(mut xs: [f64], old: f64, new: f64) {
+    let at = position(xs, old)
+    xs[at] = new
+    while at + 1 < xs.len() && xs[at + 1] < new { xs[at] = xs[at + 1]; at += 1 }
+    xs[at] = new
+    settle(mut xs, at)
+}
+
+/// Moves `xs[at]` left to its sorted place.
+priv fn settle(mut xs: [f64], at: u64) requires at < xs.len() {
+    let value = xs[at]
+    let i = at
+    while i > 0 && xs[i - 1] > value { xs[i] = xs[i - 1]; i -= 1 }
+    xs[i] = value
+}
+
+/// The first index holding `value`, which the slice must contain.
+priv fn position(xs: [f64], value: f64) -> u64 ensures { i => i < xs.len() && xs[i] == value } {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if xs[mid] < value { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Nearest-rank percentile as an index.
+priv fn rank(len: u64, pct: u64) -> u64 requires len > 0 && pct > 0 && pct <= 100 ensures { r => r < len } {
+    (len * pct + 99) / 100 - 1
+}
+
+priv fn summarize(sorted: [f64]) -> Summary requires sorted.len() > 0 {
+    let n = sorted.len()
+    let sum: f64 = 0.0
+    for x in sorted { sum += x }
+    let avg = sum / n.to_f64()
+    let squares: f64 = 0.0
+    for x in sorted { squares += (x - avg) * (x - avg) }
+    let stddev: Option<f64> = if n < 2 { .None } else { .Some(std.f64.sqrt(squares / (n - 1).to_f64())) }
+    Summary { min: sorted[0], avg, max: sorted[n - 1], stddev, p95: sorted[rank(n, 95)], p99: sorted[rank(n, 99)] }
+}

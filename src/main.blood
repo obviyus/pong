@@ -1,0 +1,323 @@
+namespace pong
+
+const NS_PER_MS: u64 = 1_000_000
+const PING_INTERVAL: u64 = 1_000 * NS_PER_MS
+const RETRY_DELAY: u64 = 500 * NS_PER_MS
+const FRAME_INTERVAL: u64 = 33 * NS_PER_MS
+/// How long a network wait may delay a key press. Network events end the wait at once.
+const INPUT_SLICE: u64 = 20 * NS_PER_MS
+const TIMEOUT_MS: u64 = 2_000
+
+/// One region's connection details beside its pure `Probe`.
+struct Target {
+    url: str
+    addrs: Vec<str> = []
+    probe: Probe = Probe {}
+    due: u64 = 0
+    ticket: Option<http.ReactorTicket> = .None
+    started: u64 = 0
+    /// The ping in flight opened a new connection.
+    cold: bool = false
+    stats: Stats = Stats {}
+}
+
+/// What background tasks send back to the event loop.
+enum Mail {
+    Addresses { index: u64, addrs: Vec<str> },
+    Roots { store: Option<tls.TrustStore> },
+}
+
+struct App {
+    targets: Vec<Target>
+    rows: Vec<Row>
+    /// Indexes into `rows`, best region first.
+    order: Vec<u64>
+    samples: u64 = 0
+    roots: tls.TrustStore
+    /// Whether the system store has been asked for.
+    widened: bool = false
+    dirty: bool = false
+}
+
+struct Options { warmup: u64 = 0, help: bool = false }
+
+struct Problem { message: str }
+
+fn parse_args(args: [str]) -> Options fails { Problem } {
+    let out = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" => { out.help = true },
+            "--warmup" => {
+                i += 1
+                if i >= args.len() { fail Problem { message: "--warmup expects a time in seconds" } }
+                let value = args[i].clone()
+                out.warmup = std.num.parse_u64(value) catch { _ => fail Problem { message: "invalid --warmup value '$value'" } }
+            },
+            other => fail Problem { message: "unrecognized argument '$other'" },
+        }
+        i += 1
+    }
+    out
+}
+
+fn lookup(host: str) -> Vec<str> needs { http.HostLookup } {
+    try { http.HostLookup.resolve(host)? } catch { _ => [] }
+}
+
+fn system_roots() -> Option<tls.TrustStore> needs { std.sys.TlsRoots } {
+    try { .Some(tls.TrustStore.system()?) } catch { _ => .None }
+}
+
+/// Feeds `input` to a region's state machine and carries out timing and recording. Answers the
+/// effect that needs the network, if any.
+fn advance(mut app: App, i: u64, input: Input, sample: Option<f64>, now: u64, warm: bool) -> Option<Effect> {
+    let .Some((next, effect)) = app.targets[i].probe.step(input) else { return .None }
+    app.targets[i].probe = next
+    match effect {
+        .Lookup | .Send => return .Some(effect),
+        .Again => { app.targets[i].due = now },
+        .Retry => { app.targets[i].due = now + RETRY_DELAY },
+        .Report | .Unreachable => {
+            app.targets[i].due = now + PING_INTERVAL
+            if warm {
+                app.targets[i].stats.add(sample)
+                app.rows[i].last = app.targets[i].stats.last
+                app.rows[i].summary = app.targets[i].stats.summary
+                if sample is .Some(_) { app.samples += 1 }
+            }
+            app.dirty = true
+        },
+    }
+    .None
+}
+
+fn send(mut core: http.ClientReactorCore, mut t: Target, roots: tls.TrustStore)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Problem } {
+    let timeout = http.ClientTimeout { connect_ms: TIMEOUT_MS, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS }
+    let req = http.ClientRequest.head(t.url).with_timeout(timeout)
+    let prep = core.config().prepare_request(move req, .Some(roots.clone()), t.addrs) catch { e => fail Problem { message: std.text.show(e) } }
+    let reused = core.reuses()
+    t.started = std.sys.Clock.now()
+    t.ticket = .Some(core.submit_open(move prep, t.started))
+    t.cold = core.reuses() == reused
+}
+
+fn find(targets: [Target], slot: u32, gen: u32) -> Option<u64> {
+    for i in 0..targets.len() {
+        if targets[i].ticket is .Some(t) && t.slot == slot && t.gen == gen { return .Some(i) }
+    }
+    .None
+}
+
+fn is_untrusted(err: http.ClientError) -> bool {
+    err is .Request { kind: .Tls { kind: .UnknownCa, .. }, .. } || err is .Request { kind: .Tls { kind: .BadCert, .. }, .. }
+}
+
+/// Applies finished requests to their regions; true when a server's certificate was not trusted.
+fn collect(mut core: http.ClientReactorCore, mut app: App, warm: bool) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let untrusted = false
+    while core.has_events() {
+        for event in move core.take_events() {
+            let now = std.sys.Clock.now()
+            match move event {
+                .Opened { slot, gen, response } => {
+                    if find(app.targets, slot, gen) is .Some(i) {
+                        app.targets[i].ticket = .None
+                        let ms = (now - app.targets[i].started).to_f64() / NS_PER_MS.to_f64()
+                        let _ = advance(mut app, i, .Reply { cold: app.targets[i].cold }, .Some(ms), now, warm)
+                    }
+                    let (_, _, body) = http.OpenedResponse.into_parts(move response)
+                    let _ = core.submit_close(move body, false, now)
+                },
+                .OpenFailed { slot, gen, err, .. } => {
+                    if is_untrusted(err) { untrusted = true }
+                    if find(app.targets, slot, gen) is .Some(i) {
+                        app.targets[i].ticket = .None
+                        let _ = advance(mut app, i, .Miss, .None, now, warm)
+                    }
+                },
+                .ReadDone { .. } => {},
+                .ReadFailed { .. } => {},
+                .Closed { .. } => {},
+            }
+        }
+    }
+    untrusted
+}
+
+fn is_quit(event: terminal.Event) -> bool {
+    match event {
+        .Key { code, mods, kind, .. } => {
+            let ctrl = (mods & terminal.MOD_CTRL) != 0
+            kind == terminal.KEY_PRESS && (code == 'q' || code == 'Q' || code == 3 || (ctrl && (code == 'c' || code == 'C')))
+        },
+        _ => false,
+    }
+}
+
+/// Runs until the user quits, then restores the terminal. Answers the exit status.
+fn run(move host: terminal.Host, mut core: http.ClientReactorCore, waker: std.sys.Waker, move roots: tls.TrustStore, warmup: u64) -> u8
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
+    let size = host.size()
+    let grid = terminal.new_grid(size.ws_col.to_u64(), size.ws_row.to_u64())
+    let encoder = terminal.new_encoder(true)
+    let out = std.bytes.Bytes.new()
+    let started = std.sys.Clock.now()
+
+    let app = App { targets: [], rows: [], order: [], roots }
+    let list = regions()
+    for r in list {
+        app.order.push(app.rows.len())
+        app.rows.push(Row { name: r.name.clone(), last: .None, summary: .None })
+        app.targets.push(Target { url: "https://${r.host}/ping" })
+    }
+    if !paint(mut host, mut grid, mut encoder, mut out, mut app, warmup) {
+        let _ = terminal.Host.close(move host)
+        return 1
+    }
+    let inbox: std.sync.Channel<Mail> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move inbox)
+
+    let keys = terminal.input_stream()
+    let rx = std.bytes.Bytes.new()
+    let input: [u8; 128] = [0u8; 128]
+    let next_frame: u64 = 0
+    let quit = false
+    let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+    scope {
+        let problem = try {
+            loop {
+                let now = std.sys.Clock.now()
+                let warm = now - started >= warmup * 1_000 * NS_PER_MS
+                while inbox.try_recv() is .Ok(mail) {
+                    match mail {
+                        .Addresses { index, addrs } => {
+                            let found = addrs.len() > 0
+                            app.targets[index].addrs = addrs
+                            let _ = advance(mut app, index, if found { .Found } else { .NotFound }, .None, now, warm)
+                        },
+                        .Roots { store } => { if store is .Some(s) { app.roots = s } },
+                    }
+                }
+                let wait = INPUT_SLICE
+                for i in 0..app.targets.len() {
+                    if !(app.targets[i].probe.phase is .Idle) { continue }
+                    if app.targets[i].due > now { wait = std.num.min<u64>(wait, app.targets[i].due - now); continue }
+                    match advance(mut app, i, .Start, .None, now, warm) {
+                        .Some(.Lookup) => {
+                            tasks.push(fork { post(inbox.sink(), waker.share(), .Addresses { index: i, addrs: lookup(list[i].host) }) })
+                        },
+                        .Some(.Send) => send(mut core, mut app.targets[i], app.roots)?,
+                        _ => {},
+                    }
+                }
+                if core.has_events() { wait = 0 }
+                let _ = core.poll_once(.Some(wait)) catch { e => fail Problem { message: std.text.show(e) } }
+                if collect(mut core, mut app, warm) && !app.widened {
+                    app.widened = true
+                    tasks.push(fork { post(inbox.sink(), waker.share(), .Roots { store: system_roots() }) })
+                }
+
+                terminal.compact_input(mut keys, mut rx)
+                let got = host.read(std.perf.now_ns(), mut input)
+                if got < 0 { break }
+                rx.push_bytes(input[0..got.to_u64()])
+                let report = host.last_read_was_report()
+                loop {
+                    let at = std.perf.now_ns()
+                    let event = if report { terminal.decode_host_report(mut keys, rx.view_of(), at) } else { terminal.decode(mut keys, rx.view_of(), at) }
+                    if event is .None { break }
+                    if is_quit(event) { quit = true }
+                    if event is .Resize { cols, rows, .. } {
+                        terminal.resize(mut grid, cols.to_u64(), rows.to_u64())
+                        terminal.redraw(mut grid, mut encoder)
+                        app.dirty = true
+                    }
+                }
+                if quit { break }
+
+                let after = std.sys.Clock.now()
+                if (app.dirty || !warm) && after >= next_frame {
+                    let elapsed = (after - started) / (1_000 * NS_PER_MS)
+                    if !paint(mut host, mut grid, mut encoder, mut out, mut app, if elapsed < warmup { warmup - elapsed } else { 0 }) { break }
+                    app.dirty = false
+                    next_frame = after + FRAME_INTERVAL
+                }
+            }
+            ""
+        } catch { Problem { message } => message }
+        let _ = terminal.Host.close(move host)
+        if problem.len() > 0 { std.sys.Stdio.eprintln(problem) }
+        let status: u8 = if problem.len() > 0 { 1 } else { 0 }
+        // A lookup can block for many seconds; leaving the scope would wait for it.
+        if app.targets.any({ t => t.probe.phase is .Lookup }) { std.os.exit(status) }
+        Vec.drain_with(move tasks, { move t => { std.tasks.Task.join_ok(move t) } })
+        status
+    }
+}
+
+/// Sends `mail` to the event loop and wakes it.
+fn post(move sink: std.sync.Sink<Mail>, move bell: std.sys.Waker, move mail: Mail) {
+    let _ = sink.try_send(move mail)
+    bell.wake()
+    std.sys.Waker.release(move bell)
+    std.sync.Sink.release(move sink)
+}
+
+fn paint(mut host: terminal.Host, mut grid: terminal.Grid, mut encoder: terminal.Encoder, mut out: std.bytes.Bytes, mut app: App, warmup_left: u64) -> bool
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if warmup_left > 0 {
+        terminal.clear(mut grid)
+        let _ = terminal.put_str(mut grid, 0, 0, "Warming up... ${warmup_left}s remaining", header_ink())
+    } else {
+        let rows: [Row] = app.rows
+        app.order.sort_by { a, b => row_order(rows[a], rows[b]) }
+        draw(mut grid, app.rows, app.order, app.samples)
+    }
+    out.clear()
+    let _ = terminal.diff(mut grid, mut encoder, mut out)
+    if out.len() == 0 { true } else { host.write(out.view_of()) }
+}
+
+/// Everything that can fail before the screen opens, then the screen.
+fn start(warmup: u64) -> u8
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+    fails { Problem } {
+    let roots = amazon_roots() catch { e => fail Problem { message: std.text.show(e) } }
+    let core = http.ClientReactorCore.open(http.ClientReactorConfig.default()) catch { e => fail Problem { message: std.text.show(e) } }
+    defer http.ClientReactorCore.shutdown(move core)
+    let waker = core.waker(std.sys.WAKE_TOKEN) catch { e => fail Problem { message: std.text.show(e) } }
+    defer std.sys.Waker.release(move waker)
+    let host = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+    if !host.is_tty() {
+        let _ = terminal.Host.close(move host)
+        fail Problem { message: "pong needs a terminal" }
+    }
+    run(move host, mut core, waker, move roots, warmup)
+}
+
+const HELP: str = "Usage: pong [--warmup <seconds>] [--help]\n\nOptions:\n  --warmup <seconds>  delay rendering to allow initial pings to settle\n  --help              display this help and exit\n"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, http.DnsLookup, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let options = try { parse_args(std.os.args())? } catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln(message)
+                return 1
+            }
+        }
+        if options.help {
+            std.sys.Stdio.write_out(HELP) ?? ()
+            return 0
+        }
+        try { start(options.warmup)? } catch {
+            Problem { message } => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+        }
+    }
+}
